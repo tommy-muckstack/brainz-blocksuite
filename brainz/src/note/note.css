@@ -59,3 +59,21 @@ body.has-backlinks editor-host, body.has-backlinks affine-page-root, body.has-ba
 .claude-actions { display:flex; flex-direction:column; min-width:170px; padding:4px; border:1px solid #3b3b34; border-radius:10px; background:#22221ff2; box-shadow:0 8px 24px #0006; }
 .claude-actions button { padding:7px 10px; border:0; border-radius:6px; background:transparent; color:#e5e3da; text-align:left; font:500 13px/1.2 'Brainz Canvas',Gellix,sans-serif; cursor:pointer; }
 .claude-actions button:hover { background:#d8c87a26; }
+
+/* Paper-style tables: a gray header, a plain grid, no database chrome. */
+affine-database .database-header-bar, affine-database .affine-database-column-type-icon, affine-database .data-view-header-area-icon,
+affine-database .affine-database-column-stats, affine-database row-select-checkbox, affine-database .row-ops,
+affine-database .data-view-table-view-drag-handler { display:none!important; }
+affine-database .affine-database-column-header { background:#2a2a26!important; }
+affine-database .affine-database-column-text-input { color:#c9c7bd; font-weight:600; }
+affine-database .data-view-table-group-add-row-button span { display:none; }
+affine-database .data-view-table-group-add-row-button::after { content:'+'; font:500 16px/1 'Brainz Canvas',Gellix,sans-serif; color:#77766d; }
+affine-database .data-view-table-group-add-row { justify-content:center; }
+.row-dot { position:fixed; z-index:22; width:14px; height:14px; padding:0; border:1.5px solid #77766d; border-radius:50%; background:var(--swatch, transparent); cursor:pointer; }
+.row-dot:hover { border-color:#e2c76b; }
+.row-dot[hidden], .row-palette[hidden] { display:none; }
+.row-palette { position:fixed; z-index:30; display:flex; align-items:center; gap:6px; padding:6px 8px; border:1px solid #3b3b34; border-radius:10px; background:#22221ff2; box-shadow:0 8px 24px #0006; }
+.row-palette button { width:20px; height:20px; padding:0; border:1px solid #5a584c; border-radius:50%; background:var(--swatch, transparent); color:#99988e; font:500 12px/1 'Brainz Canvas',Gellix,sans-serif; cursor:pointer; }
+.row-palette button:hover { border-color:#e2c76b; }
+.row-palette button[data-action="delete"] { width:auto; height:auto; padding:3px 8px; border-radius:6px; background:transparent; }
+.row-palette-divider { width:1px; height:16px; background:#3b3b34; }
