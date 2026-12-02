@@ -350,3 +350,33 @@ test('an untitled note offers to take its heading as its file name', async ({ pa
   await page.evaluate(() => (window as unknown as { __brainzNote: Receiver }).__brainzNote.receive({ type: 'notes', current: 'personal/phone.md', notes: [] }));
   await expect(button).toBeHidden();
 });
+
+test('Paper-style tables: tinted rows load, change and save as a comment', async ({ page }) => {
+  await open(page);
+  const source = '# Budget\n\n| Name | Amount |\n| ---- | ------ |\n| Rent | $1,200 |\n| Food | $300 |\n| Fun | $80 |\n<!-- brainz:rows 1=yellow -->\n\nAfter.\n';
+  expect(await roundTrip(page, source)).toBe(source);
+  const background = (name: string) => page.locator('data-view-table-row', { hasText: name }).evaluate(row => getComputedStyle(row).backgroundColor);
+  expect(await background('Rent')).toBe('rgb(88, 74, 37)');
+  await expect(page.locator('affine-database .database-header-bar')).toBeHidden();
+
+  await page.locator('data-view-table-row', { hasText: 'Fun' }).hover();
+  await page.locator('.row-dot').click();
+  await page.locator('.row-palette [data-color="green"]').click();
+  const render = () => page.evaluate(() => (window as unknown as { __brainzNote: NoteHarness }).__brainzNote.render());
+  expect(await render()).toContain('<!-- brainz:rows 1=yellow 3=green -->');
+  expect(await render()).toContain('\n\nAfter.\n');
+
+  await page.locator('data-view-table-row', { hasText: 'Rent' }).hover();
+  await page.locator('.row-dot').click();
+  await page.locator('.row-palette [data-action="delete"]').click();
+  const output = await render();
+  expect(output).not.toContain('Rent');
+  expect(output).toContain('<!-- brainz:rows 2=green -->');
+});
+
+test('copied tables keep their row tints', async ({ page }) => {
+  await open(page);
+  const copied = await page.evaluate(() => (window as unknown as { __brainzNote: { tableClipboard(markdown: string): { html: string } } }).__brainzNote.tableClipboard('| A | B |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n<!-- brainz:rows 2=blue -->'));
+  expect(copied.html).toContain('<td style="border:1px solid #d0d0d0;padding:4px 8px;text-align:left;vertical-align:top;background:#d5e3f5">3</td>');
+  expect(copied.html).not.toContain('brainz:rows');
+});

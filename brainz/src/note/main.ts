@@ -86,7 +86,7 @@ for (const [key, value] of Object.entries(theme)) document.documentElement.style
 }
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
-app.innerHTML = '<main id="note" aria-label="Note"></main><div class="note-actions"><button class="rename-button" type="button" hidden></button><button class="history-button" type="button" title="See and restore earlier versions">History</button><button class="source-toggle" type="button" title="View Markdown source (⇧⌘M)">Markdown <kbd>⇧⌘M</kbd></button></div><button class="copy-chip" type="button" hidden>Copy</button><div class="claude-menu" hidden><button class="claude-chip" type="button">✦ Claude</button><div class="claude-actions" role="menu" hidden><button type="button" data-action="rewrite">Rewrite clearer</button><button type="button" data-action="summarize">Summarize below</button><button type="button" data-action="todos">Turn into to-dos</button><button type="button" data-action="ask">Ask Claude…</button></div></div>';
+app.innerHTML = '<main id="note" aria-label="Note"></main><div class="note-actions"><button class="rename-button" type="button" hidden></button><button class="history-button" type="button" title="See and restore earlier versions">History</button><button class="source-toggle" type="button" title="View Markdown source (⇧⌘M)">Markdown <kbd>⇧⌘M</kbd></button></div><button class="copy-chip" type="button" hidden>Copy</button><button class="row-dot" type="button" title="Row colour" hidden></button><div class="row-palette" hidden></div><div class="claude-menu" hidden><button class="claude-chip" type="button">✦ Claude</button><div class="claude-actions" role="menu" hidden><button type="button" data-action="rewrite">Rewrite clearer</button><button type="button" data-action="summarize">Summarize below</button><button type="button" data-action="todos">Turn into to-dos</button><button type="button" data-action="ask">Ask Claude…</button></div></div>';
 const host = document.getElementById('note')!;
 
 let notes: NoteEntry[] = [];
@@ -157,6 +157,8 @@ interface Loaded {
   raw: Set<string>;
   /** Image block → the Markdown it was read from, so an untouched image keeps its path. */
   images: Map<string, ImageRef & { sourceId: string }>;
+  /** Table row block id → its tint, kept in a comment under the table. */
+  rowColors: Map<string, RowColor>;
   dirty: Set<number>;
   /** Set once the structure or any block changed, so an untouched note never writes. */
   touched: boolean;
@@ -189,6 +191,48 @@ export function imageMarkdown(image: ImageRef): string {
   const alt = image.alt.replace(/[\[\]\n]/g, ' ') + (image.width > 0 ? `|${Math.round(image.width)}` : '');
   const src = /[\s()]/.test(image.src) ? `<${image.src}>` : image.src;
   return `![${alt}](${src})`;
+}
+
+// Paper-style row tints. Markdown has no colour, so a table's tints live in
+// a comment on the line under it: <!-- brainz:rows 1=yellow 3=green -->,
+// counting data rows from 1. GitHub and Obsidian show nothing for it.
+export const ROW_COLORS = ['red', 'yellow', 'green', 'blue', 'purple'] as const;
+export type RowColor = (typeof ROW_COLORS)[number];
+const rowTint: Record<RowColor, string> = { red: '#5a2d27', yellow: '#584a25', green: '#3d4a23', blue: '#2b3b52', purple: '#433458' };
+const rowPaste: Record<RowColor, string> = { red: '#f8d6d2', yellow: '#fbedc2', green: '#e2eec8', blue: '#d5e3f5', purple: '#e7dbf5' };
+const rowsComment = /^\s*<!--\s*brainz:rows((?:\s+\d+=[a-z]+)*)\s*-->\s*$/;
+
+/** The tints a table's comment gives, by data row number (1-based). */
+export function parseRowColors(comment: string): Map<number, RowColor> {
+  const colors = new Map<number, RowColor>();
+  const match = rowsComment.exec(comment);
+  for (const entry of match?.[1].trim().split(/\s+/).filter(Boolean) ?? []) {
+    const [row, color] = entry.split('=');
+    if ((ROW_COLORS as readonly string[]).includes(color)) colors.set(Number(row), color as RowColor);
+  }
+  return colors;
+}
+
+export function rowColorsComment(colors: Map<number, RowColor>): string {
+  const entries = [...colors].sort(([a], [b]) => a - b).map(([row, color]) => `${row}=${color}`);
+  return entries.length ? `<!-- brainz:rows ${entries.join(' ')} -->` : '';
+}
+
+/** A table segment and the colour comment that follows it become one segment. */
+export function mergeRowComments(segments: Segment[]): Segment[] {
+  const merged: Segment[] = [];
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index];
+    const gap = segments[index + 1], comment = segments[index + 2];
+    if (segment.kind === 'table' && gap?.kind === 'gap' && /^\n$/.test(gap.text) && comment && rowsComment.test(comment.text)) {
+      merged.push({ ...segment, text: segment.text + gap.text + comment.text });
+      index += 2;
+    } else if (segment.kind === 'table' && comment === undefined && gap && gap.kind !== 'gap' && rowsComment.test(gap.text)) {
+      merged.push({ ...segment, text: segment.text + gap.text });
+      index += 1;
+    } else merged.push(segment);
+  }
+  return merged;
 }
 
 const isExternal = (src: string) => /^[a-z][a-z0-9+.-]*:/i.test(src);
@@ -232,17 +276,31 @@ async function importSegment(state: Loaded, segment: Segment): Promise<{ ids: st
   }
   // Web images, missing files and images inside text stay as Markdown.
   if (RAW_KINDS.has(segment.kind) || segment.text.includes('![')) return { ids: rawBlock(), raw: true };
+  let source = segment.text;
+  let colors = new Map<number, RowColor>();
+  if (segment.kind === 'table') {
+    const lines = source.split('\n');
+    const commentLine = lines.findIndex(line => rowsComment.test(line));
+    if (commentLine >= 0) {
+      colors = parseRowColors(lines[commentLine]);
+      source = lines.filter((_, index) => index !== commentLine).join('\n');
+    }
+  }
   try {
     const job = newJob();
     const adapter = new MarkdownAdapter(job);
-    const slice = await adapter.toSliceSnapshot({ file: segment.text, assets: job.assetsManager, workspaceId: collection.id, pageId: doc.id });
+    const slice = await adapter.toSliceSnapshot({ file: source, assets: job.assetsManager, workspaceId: collection.id, pageId: doc.id });
     const snapshots = slice?.content.flatMap(content => content.children) ?? [];
     const ids: string[] = [];
     for (const snapshot of snapshots) {
       const model = await job.snapshotToBlock(snapshot, doc, noteId);
       if (model) ids.push(model.id);
     }
-    if (ids.length > 0) return { ids, raw: false };
+    if (ids.length > 0) {
+      const rows = doc.getBlock(ids[0])?.model.flavour === 'affine:database' ? doc.getBlock(ids[0])!.model.children : [];
+      for (const [row, color] of colors) if (rows[row - 1]) state.rowColors.set(rows[row - 1].id, color);
+      return { ids, raw: false };
+    }
   } catch (error) {
     console.warn('Markdown import fell back to raw text', error);
   }
@@ -315,7 +373,14 @@ async function serializeRun(state: Loaded, ids: string[]): Promise<string> {
     const wanted = new Set(group);
     snapshot.children = snapshot.children.filter(child => wanted.has(child.id));
     const result = await new MarkdownAdapter(job).fromBlockSnapshot({ snapshot, assets: job.assetsManager });
-    chunks.push(withBullet(result.file.replace(/\n+$/, ''), bulletFor(state, group[0])));
+    let markdown = withBullet(result.file.replace(/\n+$/, ''), bulletFor(state, group[0]));
+    if (block?.flavour === 'affine:database') {
+      const colors = new Map<number, RowColor>();
+      block.children.forEach((row, index) => { const color = state.rowColors.get(row.id); if (color) colors.set(index + 1, color); });
+      const comment = rowColorsComment(colors);
+      if (comment) markdown += `\n${comment}`;
+    }
+    chunks.push(markdown);
   }
   return chunks.filter(chunk => chunk.length > 0).join('\n\n');
 }
@@ -387,7 +452,8 @@ async function load(path: string, readOnly: boolean, segments: Segment[]) {
   const page = doc.addBlock('affine:page', { title: new Text('') });
   doc.addBlock('affine:surface', {}, page);
   const noteId = doc.addBlock('affine:note', {}, page);
-  const state: Loaded = { doc, noteId, segments, original: new Map(), segmentOf: new Map(), raw: new Set(), images: new Map(), dirty: new Set(), touched: false };
+  segments = mergeRowComments(segments);
+  const state: Loaded = { doc, noteId, segments, original: new Map(), segmentOf: new Map(), raw: new Set(), images: new Map(), rowColors: new Map(), dirty: new Set(), touched: false };
   for (const segment of segments) {
     if (!isContent(segment)) continue;
     const { ids, raw } = await importSegment(state, segment);
@@ -399,6 +465,7 @@ async function load(path: string, readOnly: boolean, segments: Segment[]) {
       for (const block of model ? descendants(model) : []) state.segmentOf.set(block.id, segment.id);
     }
   }
+  applyRowColors(state);
   // An empty note still needs somewhere to type.
   if (segments.every(segment => !isContent(segment))) doc.addBlock('affine:paragraph', {}, noteId);
   doc.resetHistory();
@@ -552,6 +619,68 @@ claudeActions.addEventListener('click', event => {
   claudeMenu.hidden = true; claudeActions.hidden = true;
 });
 
+// Paper-style rows: hovering a table row shows a dot at its left; the dot
+// opens five tints, none, and delete.
+const rowColorStyle = document.createElement('style');
+document.head.append(rowColorStyle);
+function applyRowColors(state: Loaded) {
+  rowColorStyle.textContent = [...state.rowColors].map(([id, color]) =>
+    `data-view-table-row[data-row-id="${CSS.escape(id)}"] { background:${rowTint[color]} !important; }`).join('\n');
+}
+const rowDot = document.querySelector<HTMLButtonElement>('.row-dot')!;
+const rowPalette = document.querySelector<HTMLDivElement>('.row-palette')!;
+let rowTarget: string | null = null;
+rowPalette.innerHTML = [
+  ...ROW_COLORS.map(color => `<button type="button" data-color="${color}" title="${color[0].toUpperCase()}${color.slice(1)}" style="--swatch:${rowTint[color]}"></button>`),
+  '<button type="button" data-color="none" title="No colour">⊘</button>',
+  '<span class="row-palette-divider"></span>',
+  '<button type="button" data-action="delete" title="Delete row">Delete</button>',
+].join('');
+host.addEventListener('mousemove', event => {
+  if (!rowPalette.hidden) return;
+  const row = (event.target as HTMLElement | null)?.closest<HTMLElement>('data-view-table-row');
+  if (!row || document.body.classList.contains('read-only')) { if (!rowDot.matches(':hover')) rowDot.hidden = true; return; }
+  rowTarget = row.dataset.rowId ?? null;
+  const box = row.getBoundingClientRect();
+  rowDot.style.top = `${box.top + box.height / 2 - 7}px`;
+  rowDot.style.left = `${box.left - 22}px`;
+  const color = rowTarget ? current?.rowColors.get(rowTarget) : undefined;
+  rowDot.style.setProperty('--swatch', color ? rowTint[color] : 'transparent');
+  rowDot.hidden = false;
+});
+host.addEventListener('scroll', () => { rowDot.hidden = true; rowPalette.hidden = true; });
+rowDot.addEventListener('mousedown', event => event.preventDefault());
+rowPalette.addEventListener('mousedown', event => event.preventDefault());
+rowDot.addEventListener('click', () => {
+  const box = rowDot.getBoundingClientRect();
+  rowPalette.style.top = `${box.bottom + 6}px`;
+  rowPalette.style.left = `${box.left}px`;
+  rowPalette.hidden = !rowPalette.hidden;
+});
+document.addEventListener('mousedown', event => {
+  if (!rowPalette.hidden && !rowPalette.contains(event.target as Node) && event.target !== rowDot) rowPalette.hidden = true;
+});
+rowPalette.addEventListener('click', event => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button');
+  const state = current, id = rowTarget;
+  if (!button || !state || !id) return;
+  const row = state.doc.getBlock(id)?.model;
+  if (!row) return;
+  if (button.dataset.action === 'delete') {
+    const table = row.parent;
+    state.doc.deleteBlock(row);
+    state.rowColors.delete(id);
+    if (table) markChanged(state, table.id);
+  } else {
+    const color = button.dataset.color;
+    if (color && color !== 'none') state.rowColors.set(id, color as RowColor); else state.rowColors.delete(id);
+    markChanged(state, id);
+  }
+  applyRowColors(state);
+  rowPalette.hidden = true; rowDot.hidden = true;
+  scheduleSave();
+});
+
 // Tables and images get a Copy button on hover. A table copies as tab-separated
 // text and an HTML table, which Sheets and Excel paste as rows and columns.
 const cell = (text: string) => text.trim().replace(/\\\|/g, '|');
@@ -572,16 +701,17 @@ export function tableRows(markdown: string): string[][] {
     .map(line => line.trim())
     .filter(line => line.startsWith('|'))
     .map(line => line.replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map(cell))
-    .filter(row => !row.every(value => /^:?-{2,}:?$/.test(value)));
+    .filter(row => !row.every(value => /^:?-+:?$/.test(value)));
 }
 
 export function tableClipboard(markdown: string): { text: string; html: string } {
   const rows = tableRows(markdown);
+  const colors = parseRowColors(markdown.split('\n').find(line => rowsComment.test(line)) ?? '');
   const text = rows.map(row => row.map(value => plainText(value).replace(/\t/g, ' ')).join('\t')).join('\n');
   // Explicit colours: WebKit otherwise stamps the note's light text colour
   // onto the copy, which pastes as white-on-white in a spreadsheet.
   const cellStyle = 'border:1px solid #d0d0d0;padding:4px 8px;text-align:left;vertical-align:top';
-  const html = `<table style="border-collapse:collapse;color:#000000;background:#ffffff;font-family:Arial,sans-serif;font-size:11pt">${rows.map((row, index) => `<tr>${row.map(value => index === 0 ? `<th style="${cellStyle};font-weight:bold;background:#f3f3f3">${inlineHtml(value)}</th>` : `<td style="${cellStyle}">${inlineHtml(value)}</td>`).join('')}</tr>`).join('')}</table>`;
+  const html = `<table style="border-collapse:collapse;color:#000000;background:#ffffff;font-family:Arial,sans-serif;font-size:11pt">${rows.map((row, index) => `<tr>${row.map(value => index === 0 ? `<th style="${cellStyle};font-weight:bold;background:#f3f3f3">${inlineHtml(value)}</th>` : `<td style="${cellStyle}${colors.get(index) ? `;background:${rowPaste[colors.get(index)!]}` : ''}">${inlineHtml(value)}</td>`).join('')}</tr>`).join('')}</table>`;
   return { text, html };
 }
 
