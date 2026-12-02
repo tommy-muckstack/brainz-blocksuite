@@ -61,6 +61,7 @@
     "startCommand": "yarn run dev"
   },
   "resolutions": {
+    "vitest/vite": "6.4.3",
     "deep-equal": "npm:@nolyfill/deep-equal@^1",
     "function-bind": "npm:@nolyfill/function-bind@^1",
     "gopd": "npm:@nolyfill/gopd@^1",
