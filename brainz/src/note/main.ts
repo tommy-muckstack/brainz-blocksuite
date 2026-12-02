@@ -262,14 +262,19 @@ export function mergeRowComments(segments: Segment[]): Segment[] {
   const merged: Segment[] = [];
   for (let index = 0; index < segments.length; index++) {
     const segment = segments[index];
-    const gap = segments[index + 1], comment = segments[index + 2];
-    if (segment.kind === 'table' && gap?.kind === 'gap' && /^\n$/.test(gap.text) && comment && rowsComment.test(comment.text)) {
-      merged.push({ ...segment, text: segment.text + gap.text + comment.text });
-      index += 2;
-    } else if (segment.kind === 'table' && comment === undefined && gap && gap.kind !== 'gap' && rowsComment.test(gap.text)) {
-      merged.push({ ...segment, text: segment.text + gap.text });
-      index += 1;
-    } else merged.push(segment);
+    const next = segments[index + 1];
+    // The native parser includes the line ending in the table. The preview
+    // splitter supplies the same line ending as a separate gap.
+    const separateLineEnding = next?.kind === 'gap' && /^\r?\n$/.test(next.text);
+    const commentIndex = index + (separateLineEnding ? 2 : 1);
+    const comment = segments[commentIndex];
+    if (segment.kind === 'table' && comment?.kind === 'html' && rowsComment.test(comment.text)) {
+      const gap = separateLineEnding ? next.text : '';
+      merged.push({ ...segment, text: segment.text + gap + comment.text });
+      index = commentIndex;
+    } else {
+      merged.push(segment);
+    }
   }
   return merged;
 }

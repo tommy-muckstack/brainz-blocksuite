@@ -479,6 +479,27 @@ test('Paper-style tables: tinted rows load, change and save as a comment', async
   expect(output).toContain('<!-- brainz:rows 2=green -->');
 });
 
+test('native note segments keep row colors when a paragraph follows the table', async ({ page }) => {
+  await open(page);
+  const segments = [
+    { id: 0, kind: 'table', text: '| Col | Text |\n| --- | --- |\n| One | Two |\n' },
+    { id: 1, kind: 'html', text: '<!-- brainz:rows 1=yellow -->\n' },
+    { id: 2, kind: 'gap', text: '\n' },
+    { id: 3, kind: 'paragraph', text: 'After.\n' },
+  ];
+  await page.evaluate(segments => window.brainzNote!.receive({
+    type: 'load', path: '/brain/table.md', readOnly: false, segments,
+  }), segments);
+  const row = page.locator('data-view-table-row', { hasText: 'One' });
+  await expect(row).toHaveCSS('background-color', 'rgb(88, 74, 37)');
+  const render = () => page.evaluate(() => (window.__brainzNote as NoteHarness).render());
+  expect(await render()).toBe(segments.map(segment => segment.text).join(''));
+  await row.hover();
+  await page.locator('.row-dot').click();
+  await page.locator('.row-palette [data-color="green"]').click();
+  expect(await render()).toContain('<!-- brainz:rows 1=green -->\n\nAfter.\n');
+});
+
 test('copied tables keep their row tints', async ({ page }) => {
   await open(page);
   const copied = await page.evaluate(() => (window as unknown as { __brainzNote: { tableClipboard(markdown: string): { html: string } } }).__brainzNote.tableClipboard('| A | B |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n<!-- brainz:rows 2=blue -->'));
